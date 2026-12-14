@@ -52,6 +52,7 @@ Copy `.env.example` to `.env` — it documents every variable. The important one
 | `AUTH_API_KEY` | no | Gateway auth API key; blank hides wallet sign-in |
 | `TURNSTILE_SITEKEY` / `TURNSTILE_SECRET` | no | Cloudflare Turnstile; blank secret disables the check |
 | `IP_HEADER` | no | Set to `X-Forwarded-For` only behind a reverse proxy that overwrites it |
+| `TRUSTED_PROXY_CIDRS` | no | Peers allowed to supply `IP_HEADER` (default: loopback + private/Docker bridge ranges) |
 | `DB_PATH` | no | SQLite file (default `/data/faucet.db` in Docker) |
 | `PX11_TOKEN` | no | IP2Proxy PX11 LITE token; blank disables that intel tier |
 | `ALERT_WEBHOOK_URL` | no | POSTed when the circuit breaker trips |
@@ -93,8 +94,10 @@ payouts pause. Each intel tier can be set to `shadow` to log would-block
 decisions without rejecting anyone, which is how new tiers should be rolled out.
 
 Client IP is taken from `X-Forwarded-For` only when the connection comes from
-a loopback reverse proxy (e.g. Caddy + Cloudflare Tunnel on the same host);
-otherwise the socket peer address is used, so forwarded headers can't be spoofed.
+a trusted proxy — by default loopback and the private ranges a Docker bridge
+gateway appears as when a host-side proxy (e.g. Caddy + Cloudflare Tunnel)
+connects through a published port; otherwise the socket peer address is used,
+so forwarded headers can't be spoofed.
 
 ## API
 

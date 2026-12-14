@@ -185,7 +185,7 @@ func (s *Server) nowSec() int64 {
 }
 
 func (s *Server) clientIP(r *http.Request) string {
-	return netutil.ClientIP(r, s.Cfg.IPHeader)
+	return netutil.ClientIPWithTrusted(r, s.Cfg.IPHeader, s.Cfg.TrustedProxyCIDRs)
 }
 
 func (s *Server) isSecureRequest(r *http.Request) bool {

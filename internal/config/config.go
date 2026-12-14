@@ -4,12 +4,14 @@ import (
 	"bufio"
 	"errors"
 	"fmt"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 
 	"github.com/mufalito/blocknetfaucet/internal/bnt"
+	"github.com/mufalito/blocknetfaucet/internal/netutil"
 )
 
 // TierMode controls how an anti-bot tier behaves: "off", "shadow" (log only), or "enforce".
@@ -54,19 +56,20 @@ func parseInt(raw string, def int) int {
 // variables (with optional .env file support).
 type Config struct {
 	// Core faucet settings (preserving all existing env var names).
-	Port             int
-	GatewayURL       string // no trailing slash
-	PayoutAPIKey     string
-	AuthAPIKey       string // "" hides wallet sign-in
-	AdminPassword    string
-	IPHeader         string // "" uses socket peer address; only trusted from loopback peer
-	TurnstileSitekey string
-	TurnstileSecret  string // "" disables captcha verification
-	AmountBNTSeed    string // production default: "0.1"
-	DBPath           string
-	StaticDir        string
-	ClientDistDir    string
-	CookieSecure     bool
+	Port              int
+	GatewayURL        string // no trailing slash
+	PayoutAPIKey      string
+	AuthAPIKey        string // "" hides wallet sign-in
+	AdminPassword     string
+	IPHeader          string         // "" uses socket peer address; only trusted from a trusted-proxy peer
+	TrustedProxyCIDRs []netip.Prefix // peers allowed to supply IPHeader (default: loopback + private/Docker bridge ranges)
+	TurnstileSitekey  string
+	TurnstileSecret   string // "" disables captcha verification
+	AmountBNTSeed     string // production default: "0.1"
+	DBPath            string
+	StaticDir         string
+	ClientDistDir     string
+	CookieSecure      bool
 
 	// Anti-bot intelligence credentials & refresh
 	PX11Token                  string // IP2Proxy PX11 LITE download token (blank disables PX11)
@@ -204,20 +207,26 @@ func LoadFromLookup(getenv func(string) string) (Config, error) {
 		ticketSecret = adminPassword
 	}
 
+	trustedProxies, err := netutil.ParseTrustedProxyCIDRs(getenv("TRUSTED_PROXY_CIDRS"))
+	if err != nil {
+		return Config{}, fmt.Errorf(".env: TRUSTED_PROXY_CIDRS: %w", err)
+	}
+
 	return Config{
-		Port:             port,
-		GatewayURL:       gatewayURL,
-		PayoutAPIKey:     payoutAPIKey,
-		AuthAPIKey:       strings.TrimSpace(getenv("AUTH_API_KEY")),
-		AdminPassword:    adminPassword,
-		IPHeader:         strings.TrimSpace(getenv("IP_HEADER")),
-		TurnstileSitekey: strings.TrimSpace(getenv("TURNSTILE_SITEKEY")),
-		TurnstileSecret:  strings.TrimSpace(getenv("TURNSTILE_SECRET")),
-		AmountBNTSeed:    amountSeed,
-		DBPath:           dbPath,
-		StaticDir:        staticDir,
-		ClientDistDir:    clientDistDir,
-		CookieSecure:     parseBool(getenv("COOKIE_SECURE"), false),
+		Port:              port,
+		GatewayURL:        gatewayURL,
+		PayoutAPIKey:      payoutAPIKey,
+		AuthAPIKey:        strings.TrimSpace(getenv("AUTH_API_KEY")),
+		AdminPassword:     adminPassword,
+		IPHeader:          strings.TrimSpace(getenv("IP_HEADER")),
+		TrustedProxyCIDRs: trustedProxies,
+		TurnstileSitekey:  strings.TrimSpace(getenv("TURNSTILE_SITEKEY")),
+		TurnstileSecret:   strings.TrimSpace(getenv("TURNSTILE_SECRET")),
+		AmountBNTSeed:     amountSeed,
+		DBPath:            dbPath,
+		StaticDir:         staticDir,
+		ClientDistDir:     clientDistDir,
+		CookieSecure:      parseBool(getenv("COOKIE_SECURE"), false),
 
 		PX11Token:                  strings.TrimSpace(getenv("PX11_TOKEN")),
 		IntelDisableRefresh:        parseBool(getenv("INTEL_DISABLE_REFRESH"), false),

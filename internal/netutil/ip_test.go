@@ -59,6 +59,29 @@ func TestClientIPLoopbackOnlyXFF(t *testing.T) {
 	if got := ClientIP(reqSpoof, "X-Forwarded-For"); got != "198.51.100.77" {
 		t.Errorf("non-loopback peer spoofed XFF = %q, want socket peer 198.51.100.77", got)
 	}
+
+	// From a Docker bridge gateway peer (host -> published port -> container):
+	// the peer is NOT loopback, but it is a trusted proxy by default, so the
+	// forwarded client IP must be honored (regression: loopback-only trust
+	// silently treated every real user as the private bridge IP).
+	reqBridge, _ := http.NewRequest(http.MethodGet, "/", nil)
+	reqBridge.RemoteAddr = "172.18.0.1:54321"
+	reqBridge.Header.Set("X-Forwarded-For", "203.0.113.9")
+	if got := ClientIP(reqBridge, "X-Forwarded-For"); got != "203.0.113.9" {
+		t.Errorf("docker bridge peer with XFF = %q, want 203.0.113.9", got)
+	}
+
+	// Explicit trusted list without the bridge range: XFF ignored again.
+	loopbackOnly, err := ParseTrustedProxyCIDRs("127.0.0.0/8,::1/128")
+	if err != nil {
+		t.Fatalf("ParseTrustedProxyCIDRs: %v", err)
+	}
+	if got := ClientIPWithTrusted(reqBridge, "X-Forwarded-For", loopbackOnly); got != "172.18.0.1" {
+		t.Errorf("bridge peer with loopback-only trust = %q, want socket peer 172.18.0.1", got)
+	}
+	if _, err := ParseTrustedProxyCIDRs("not-a-cidr"); err == nil {
+		t.Errorf("ParseTrustedProxyCIDRs(not-a-cidr) = nil error, want error")
+	}
 }
 
 func TestSubnetKeyAndSlash24(t *testing.T) {

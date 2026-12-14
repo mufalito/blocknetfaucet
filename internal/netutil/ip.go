@@ -93,14 +93,83 @@ func IPv4Slash24(raw string) (string, bool) {
 	return netip.PrefixFrom(addr, 24).Masked().String(), true
 }
 
+// DefaultTrustedProxyCIDRs are the peer ranges trusted to supply the
+// client-IP header by default: loopback plus the private ranges Docker
+// bridge gateways use. Behind a Docker published port the container does
+// NOT see a loopback peer — connections from the host arrive from the
+// bridge gateway (e.g. 172.18.0.1) — so loopback-only trust would silently
+// ignore every forwarded client IP in that deployment.
+var DefaultTrustedProxyCIDRs = []string{
+	"127.0.0.0/8",
+	"::1/128",
+	"10.0.0.0/8",
+	"172.16.0.0/12",
+	"192.168.0.0/16",
+	"fc00::/7",
+}
+
+// ParseTrustedProxyCIDRs parses a comma-separated CIDR list. An empty
+// value yields the defaults above.
+func ParseTrustedProxyCIDRs(raw string) ([]netip.Prefix, error) {
+	parts := strings.Split(raw, ",")
+	if len(parts) == 1 && strings.TrimSpace(parts[0]) == "" {
+		parts = DefaultTrustedProxyCIDRs
+	}
+	out := make([]netip.Prefix, 0, len(parts))
+	for _, p := range parts {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			continue
+		}
+		pfx, err := netip.ParsePrefix(p)
+		if err != nil {
+			return nil, fmt.Errorf("invalid trusted proxy CIDR %q: %w", p, err)
+		}
+		out = append(out, pfx.Masked())
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("invalid trusted proxy CIDR %q: no valid CIDRs", raw)
+	}
+	return out, nil
+}
+
+// IsTrustedProxy reports whether peer falls in trusted (nil/empty = defaults).
+func IsTrustedProxy(peer string, trusted []netip.Prefix) bool {
+	addr, ok := ParseNormalizedAddr(peer)
+	if !ok {
+		return false
+	}
+	if len(trusted) == 0 {
+		for _, c := range DefaultTrustedProxyCIDRs {
+			if pfx, err := netip.ParsePrefix(c); err == nil && pfx.Contains(addr) {
+				return true
+			}
+		}
+		return false
+	}
+	for _, pfx := range trusted {
+		if pfx.Contains(addr) {
+			return true
+		}
+	}
+	return false
+}
+
 // ClientIP extracts the client IP. When ipHeader is configured (e.g.
 // X-Forwarded-For behind Cloudflare Tunnel -> Caddy -> 127.0.0.1:8097), the
-// header is ONLY trusted when the socket peer (r.RemoteAddr) is loopback;
+// header is ONLY trusted when the socket peer (r.RemoteAddr) is a trusted
+// proxy (see DefaultTrustedProxyCIDRs — loopback and Docker bridge ranges);
 // otherwise the header is ignored to prevent spoofing and the socket peer
 // address is returned directly.
 func ClientIP(r *http.Request, ipHeader string) string {
+	return ClientIPWithTrusted(r, ipHeader, nil)
+}
+
+// ClientIPWithTrusted is ClientIP with an explicit trusted-proxy CIDR list
+// (nil/empty = defaults).
+func ClientIPWithTrusted(r *http.Request, ipHeader string, trusted []netip.Prefix) string {
 	peer := NormalizeIP(r.RemoteAddr)
-	if ipHeader != "" && IsLoopbackIP(peer) {
+	if ipHeader != "" && IsTrustedProxy(peer, trusted) {
 		if hv := r.Header.Get(ipHeader); hv != "" {
 			first := strings.TrimSpace(strings.Split(hv, ",")[0])
 			if first != "" {
