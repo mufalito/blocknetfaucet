@@ -1,6 +1,6 @@
 import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-import { api, ApiError, type FaucetConfig, type RecentClaim } from "../api";
+import { api, ApiError, type ClaimTicket, type FaucetConfig, type RecentClaim } from "../api";
 import AdSlot from "../components/AdSlot";
 import CopyBtn from "../components/CopyBtn";
 import Header from "../components/Header";
@@ -11,6 +11,7 @@ declare global {
     turnstile?: {
       render: (el: HTMLElement, opts: Record<string, unknown>) => string;
       reset: (widget?: string) => void;
+      remove?: (widget?: string) => void;
     };
   }
 }
@@ -19,6 +20,8 @@ const REF_CODE_RE = /^[0-9a-f]{10}$/;
 
 export default function Faucet() {
   const [config, setConfig] = useState<FaucetConfig | null>(null);
+  const [ticketInfo, setTicketInfo] = useState<ClaimTicket | null>(null);
+  const [ticketAttempted, setTicketAttempted] = useState(false);
   const [claims, setClaims] = useState<RecentClaim[] | null>(null);
   const [address, setAddress] = useState("");
   const [result, setResult] = useState<DripOutcome | null>(null);
@@ -31,10 +34,26 @@ export default function Faucet() {
     api.recent().then((r) => setClaims(r.claims)).catch(() => undefined);
   }, []);
 
+  const mintTicket = useCallback(() => {
+    api
+      .claimTicket()
+      .then((t) => {
+        setTicketInfo(t);
+        setTicketAttempted(true);
+      })
+      .catch(() => {
+        setTicketInfo(null);
+        setTicketAttempted(true);
+      });
+  }, []);
+
   useEffect(() => {
     api.config().then(setConfig).catch((e) => {
       setResult({ error: e instanceof ApiError ? e.message : "request failed" });
     });
+
+    // Mint a single-use claim ticket + Turnstile cData binding on page load.
+    mintTicket();
 
     // Referral landing: stash a well-formed ?ref= code (cookie set by the
     // API), then clean the URL.
@@ -50,12 +69,12 @@ export default function Faucet() {
     loadRecent();
     const timer = setInterval(loadRecent, 15000);
     return () => clearInterval(timer);
-  }, [loadRecent]);
+  }, [loadRecent, mintTicket]);
 
-  // Turnstile widget — script injected once, rendered explicitly so the
-  // token lands in React state and can be reset after each submit.
+  // Turnstile widget — rendered explicitly with action + cData bound to the
+  // minted claim ticket, and re-rendered whenever a fresh ticket is minted.
   useEffect(() => {
-    if (!config?.turnstileSitekey) return;
+    if (!config?.turnstileSitekey || !ticketAttempted) return;
     if (!document.getElementById("cf-turnstile-script")) {
       const s = document.createElement("script");
       s.id = "cf-turnstile-script";
@@ -63,45 +82,55 @@ export default function Faucet() {
       s.async = true;
       document.head.appendChild(s);
     }
-    const tryRender = () => {
+
+    const renderWidget = () => {
       const ts = window.turnstile;
-      if (!ts) return false; // script not loaded yet — keep polling
-      if (!turnstileHost.current || turnstileWidget.current !== undefined) return true;
-      turnstileWidget.current = ts.render(turnstileHost.current, {
+      if (!ts || !turnstileHost.current) return false;
+      if (turnstileWidget.current !== undefined) {
+        try {
+          ts.remove?.(turnstileWidget.current);
+        } catch {
+          /* ignore */
+        }
+        turnstileWidget.current = undefined;
+      }
+      turnstileHost.current.innerHTML = "";
+      const opts: Record<string, unknown> = {
         sitekey: config.turnstileSitekey,
         theme: "light",
         callback: (v: string) => setToken(v),
         "expired-callback": () => setToken(""),
-      });
+      };
+      if (ticketInfo?.action) opts.action = ticketInfo.action;
+      if (ticketInfo?.cdata) opts.cData = ticketInfo.cdata;
+      turnstileWidget.current = ts.render(turnstileHost.current, opts);
       return true;
     };
-    if (!tryRender()) {
+
+    if (!renderWidget()) {
       const timer = setInterval(() => {
-        if (tryRender()) clearInterval(timer);
+        if (renderWidget()) clearInterval(timer);
       }, 200);
       return () => clearInterval(timer);
     }
-  }, [config]);
+  }, [config, ticketAttempted, ticketInfo]);
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     if (busy) return;
     setBusy(true);
     try {
-      const r = await api.drip(address, token || undefined);
+      const r = await api.drip(address, token || undefined, ticketInfo?.ticket);
       setResult(r);
       setAddress("");
       loadRecent();
     } catch (err) {
       setResult({ error: err instanceof ApiError ? err.message : "request failed" });
     } finally {
-      try {
-        window.turnstile?.reset(turnstileWidget.current);
-      } catch {
-        /* widget not ready */
-      }
       setToken("");
       setBusy(false);
+      // Mint a fresh single-use ticket + Turnstile cData for the next claim.
+      mintTicket();
     }
   };
 
@@ -110,97 +139,167 @@ export default function Faucet() {
   return (
     <>
       <Header wide>
-        <div className="flex items-center gap-4">
+        <nav className="flex items-center gap-1" aria-label="Primary">
           {config?.signinEnabled ? (
             <>
-              <Link to="/perks" className="font-mono text-xs uppercase tracking-[0.15em] text-ink-500 transition-colors hover:text-frost-600">
+              <Link to="/perks" className="f-nav-link">
                 Perks
               </Link>
-              <Link to="/signin" className="font-mono text-xs uppercase tracking-[0.15em] text-ink-500 transition-colors hover:text-frost-600">
+              <Link to="/signin" className="f-nav-link">
                 Sign in
               </Link>
             </>
           ) : null}
-        </div>
+        </nav>
       </Header>
 
-      <main className="f-shell-wide">
+      <main className="f-shell-wide py-5">
         {(config?.banners.top.length ?? 0) > 0 ? (
-          <section className="space-y-3 pt-8" aria-label="Sponsored">
+          <section className="mb-4 space-y-2.5" aria-label="Sponsored">
             {config?.banners.top.map((b) => (
               <AdSlot key={b.id} banner={b} className="mx-auto w-fit" />
             ))}
           </section>
         ) : null}
 
-        <div className={`grid gap-8 py-12 sm:py-16 ${sidebar.length > 0 ? "lg:grid-cols-[minmax(0,1fr)_336px]" : ""}`}>
-          <div>
-            <p className="f-klabel mb-4">Blocknet · one claim per address</p>
-            <h1 className="max-w-xl text-4xl font-semibold leading-[1.05] tracking-tight text-ink-900 sm:text-5xl">
-              Free BNT,
-              <br />
-              <span className="f-grad italic">straight to your wallet.</span>
-            </h1>
-
-            {config ? (
-              <div className="mt-5 flex flex-wrap gap-2">
-                <span className="f-chip">
-                  <span className="h-1.5 w-1.5 rounded-full bg-frost-400" />
-                  {config.amountBnt} BNT per claim
-                </span>
-                <span className="f-chip">
-                  <span className="h-1.5 w-1.5 rounded-full bg-lilac-400" />
-                  every {config.cooldownHours} h
-                </span>
+        <div className={`grid items-start gap-5 ${sidebar.length > 0 ? "lg:grid-cols-[minmax(0,1fr)_310px]" : ""}`}>
+          <div className="space-y-5">
+            {/* Main Claim Panel */}
+            <section className="f-card">
+              <div className="f-panel-head">
+                <h1 className="f-panel-title">Claim Free BNT</h1>
+                {config ? (
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-bold text-[#3a4e67]">
+                    <span className="f-chip">{config.amountBnt} BNT / claim</span>
+                    <span className="f-chip">{config.cooldownHours}h cooldown</span>
+                    <span className="f-chip">{config.dailyCapBnt} BNT daily cap</span>
+                  </div>
+                ) : null}
               </div>
-            ) : null}
 
-            <div className="mt-8">{result ? <Result result={result} /> : null}</div>
+              <div className="p-4">
+                <p className="mb-3 text-[13px] text-[#3a4554]">
+                  Enter your Blocknet (BNT) receiving address or <code className="rounded bg-[#eef2f7] px-1 py-0.5 text-[12px]">$blocknet.id</code> name below to receive a payout directly to your wallet.
+                </p>
 
-            <form onSubmit={submit} className="grid gap-3 sm:grid-cols-[1fr_auto]">
-              <input
-                type="text"
-                name="address"
-                placeholder="BNT address or $blocknet.id name…"
-                autoComplete="off"
-                spellCheck={false}
-                required
-                disabled={busy}
-                className="f-input min-w-0 disabled:opacity-60"
-                value={address}
-                onChange={(e) => setAddress(e.target.value)}
-              />
-              <button
-                type="submit"
-                className="f-btn shrink-0 disabled:cursor-not-allowed disabled:opacity-70 disabled:hover:brightness-100"
-                disabled={busy}
-              >
-                {busy ? (
-                  <>
-                    <svg className="h-4 w-4 animate-spin" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                      <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-                      <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 0 1 8-8v4a4 4 0 0 0-4 4H4z" />
-                    </svg>
-                    Sending…
-                  </>
-                ) : (
-                  <>Claim {config?.amountBnt ?? ""} BNT</>
-                )}
-              </button>
-              {config?.turnstileSitekey ? <div ref={turnstileHost} className="min-h-[65px] sm:col-span-2" /> : null}
-            </form>
+                {result ? <Result result={result} /> : null}
+
+                <form onSubmit={submit} className="space-y-3">
+                  <div className="grid gap-2.5 sm:grid-cols-[1fr_auto]">
+                    <input
+                      type="text"
+                      name="address"
+                      placeholder="BNT address or $blocknet.id name"
+                      autoComplete="off"
+                      spellCheck={false}
+                      required
+                      disabled={busy}
+                      className="f-input min-w-0 disabled:opacity-60"
+                      value={address}
+                      onChange={(e) => setAddress(e.target.value)}
+                    />
+                    <button
+                      type="submit"
+                      className="f-btn shrink-0 disabled:cursor-not-allowed disabled:opacity-65"
+                      disabled={busy}
+                    >
+                      {busy ? "Sending..." : `Get ${config?.amountBnt ?? ""} BNT`}
+                    </button>
+                  </div>
+                  {config?.turnstileSitekey ? <div ref={turnstileHost} className="min-h-[65px]" /> : null}
+                </form>
+              </div>
+            </section>
 
             {(config?.banners.grid.length ?? 0) > 0 ? (
-              <section className="grid items-start gap-3 pt-10 sm:grid-cols-2" aria-label="Sponsored">
+              <section className="grid items-start gap-3 sm:grid-cols-2" aria-label="Sponsored">
                 {config?.banners.grid.map((b) => (
                   <AdSlot key={b.id} banner={b} />
                 ))}
               </section>
             ) : null}
+
+            {/* Recent Payouts Ledger */}
+            <section className="f-card overflow-hidden">
+              <div className="f-panel-head">
+                <h2 className="f-panel-title">Recent Payouts</h2>
+                <span className="text-[11px] text-[#52637a]">Auto-refreshes every 15s</span>
+              </div>
+
+              {claims === null ? (
+                <div className="p-4 text-[12px] text-[#5c6a7d]">Loading recent transactions...</div>
+              ) : claims.length === 0 ? (
+                <div className="p-4 text-[12px] text-[#5c6a7d]">No payouts yet — be the first to claim.</div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full border-collapse">
+                    <thead>
+                      <tr>
+                        <th className="f-th w-24">Time</th>
+                        <th className="f-th">Recipient</th>
+                        <th className="f-th hidden sm:table-cell">Transaction</th>
+                        <th className="f-th text-right">Amount</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {claims.map((c) => (
+                        <tr key={c.txid} className="f-row-zebra">
+                          <td className="f-td whitespace-nowrap text-[#5a687a]">{c.when}</td>
+                          <td className="f-td font-mono">
+                            <div className="flex items-center gap-1.5">
+                              <span className="truncate" title={c.addressFull}>
+                                {c.address}
+                              </span>
+                              <CopyBtn text={c.addressFull} title="Copy address" />
+                            </div>
+                          </td>
+                          <td className="f-td hidden font-mono sm:table-cell">
+                            <div className="flex items-center gap-1.5">
+                              <a
+                                className="text-[#1d5a96] hover:underline"
+                                href={c.txUrl}
+                                target="_blank"
+                                rel="noopener"
+                                title={c.txid}
+                              >
+                                {c.txid}
+                              </a>
+                              <CopyBtn text={c.txid} title="Copy txid" />
+                            </div>
+                          </td>
+                          <td className="f-td whitespace-nowrap text-right">
+                            <span className="f-badge">+{c.amountBnt} BNT</span>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </section>
+
+            {config?.donationAddress ? (
+              <section className="f-card">
+                <div className="f-panel-head">
+                  <h2 className="f-panel-title">Donate to the Faucet</h2>
+                </div>
+                <div className="p-4">
+                  <p className="mb-2.5 text-[12px] text-[#445163]">
+                    Help keep payouts running by sending BNT to the faucet reserve address:
+                  </p>
+                  <div className="flex items-center gap-2">
+                    <code className="block min-w-0 flex-1 break-all rounded-[2px] border border-[#c3cbd6] bg-[#f5f7fa] px-3 py-2 font-mono text-[12px] text-[#1e2d40]">
+                      {config.donationAddress}
+                    </code>
+                    <CopyBtn text={config.donationAddress} title="Copy donation address" />
+                  </div>
+                </div>
+              </section>
+            ) : null}
           </div>
 
           {sidebar.length > 0 ? (
-            <aside className="hidden self-start space-y-3 lg:sticky lg:top-20 lg:block" aria-label="Sponsored">
+            <aside className="hidden space-y-3 lg:sticky lg:top-16 lg:block" aria-label="Sponsored">
               {sidebar.map((b) => (
                 <AdSlot key={b.id} banner={b} className="mx-auto" />
               ))}
@@ -208,63 +307,8 @@ export default function Faucet() {
           ) : null}
         </div>
 
-        <section className="border-t border-frost-100 py-8">
-          <h2 className="f-klabel mb-2 flex items-center gap-2">
-            <span className="relative flex h-2 w-2">
-              <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-seaglass-400 opacity-60" />
-              <span className="relative inline-flex h-2 w-2 rounded-full bg-seaglass-500" />
-            </span>
-            Recent claims · live
-          </h2>
-          {claims === null ? (
-            <div className="space-y-2 py-2">
-              {[0, 1, 2].map((i) => (
-                <div key={i} className="h-9 animate-pulse rounded-lg bg-frost-100/70" />
-              ))}
-            </div>
-          ) : claims.length === 0 ? (
-            <p className="py-6 font-mono text-sm text-ink-500">No claims yet — be the first.</p>
-          ) : (
-            <ul className="divide-y divide-frost-100/80">
-              {claims.map((c) => (
-                <li key={c.txid} className="flex items-center gap-3 py-3 font-mono text-sm">
-                  <span className="w-20 shrink-0 text-xs text-ink-500">{c.when}</span>
-                  <span className="min-w-0 flex-1 truncate text-ink-600" title={c.addressFull}>
-                    {c.address}
-                  </span>
-                  <CopyBtn text={c.addressFull} title="Copy address" />
-                  <a
-                    className="hidden shrink-0 text-xs text-ink-500 transition-colors hover:text-frost-600 sm:inline"
-                    href={c.txUrl}
-                    target="_blank"
-                    rel="noopener"
-                    title={c.txid}
-                  >
-                    {c.txid} ↗
-                  </a>
-                  <CopyBtn text={c.txid} title="Copy txid" className="hidden sm:inline-flex" />
-                  <span className="f-badge shrink-0 bg-seaglass-100 text-seaglass-700">+{c.amountBnt}</span>
-                </li>
-              ))}
-            </ul>
-          )}
-        </section>
-
-        {config?.donationAddress ? (
-          <section className="border-t border-frost-100 py-8">
-            <h2 className="f-klabel mb-3 text-sorbet-600">Refill the pot</h2>
-            <p className="mb-3 text-sm text-ink-500">The faucet runs on donations — send BNT to:</p>
-            <div className="flex items-center gap-2">
-              <code className="block min-w-0 flex-1 break-all rounded-xl border border-sorbet-200 bg-sorbet-50 px-4 py-3 font-mono text-xs text-sorbet-700">
-                {config.donationAddress}
-              </code>
-              <CopyBtn text={config.donationAddress} title="Copy donation address" />
-            </div>
-          </section>
-        ) : null}
-
         {(config?.banners.bottom.length ?? 0) > 0 ? (
-          <section className="space-y-3 pb-8 pt-2" aria-label="Sponsored">
+          <section className="mt-5 space-y-2.5" aria-label="Sponsored">
             {config?.banners.bottom.map((b) => (
               <AdSlot key={b.id} banner={b} className="mx-auto w-fit" />
             ))}
@@ -272,10 +316,10 @@ export default function Faucet() {
         ) : null}
       </main>
 
-      <footer className="border-t border-frost-100">
-        <div className="f-shell-wide flex flex-wrap items-center justify-between gap-2 py-6 font-mono text-xs text-ink-500">
-          <span>Blocknet (BNT) faucet</span>
-          <span>payouts by OalgoPay</span>
+      <footer className="mt-6 border-t border-[#c4ccd7] bg-[#dde2ea]">
+        <div className="f-shell-wide flex flex-wrap items-center justify-between gap-2 py-3 text-[11px] text-[#4c5b70]">
+          <span>Blocknet (BNT) Faucet</span>
+          <span>Payouts powered by OalgoPay</span>
         </div>
       </footer>
     </>

@@ -1,152 +1,98 @@
-# BNT Faucet
+# Blocknet (BNT) Faucet — Go Edition
 
-A Blocknet (BNT) faucet: visitors claim small amounts of BNT, sign in with
-their wallet to track history and referrals, and the operator manages
-everything (settings, bans, banners, referral rewards) from a built-in admin
-panel. Payouts run through the [oalgopay](https://pay.oalgo.space) gateway;
-wallet sign-in uses its auth API.
+Pure-Go (`CGO_ENABLED=0`) rewrite of `mufalito/blocknetfaucet` with an in-process production anti-bot layer, atomic SQLite daily/hourly cap reservations, and full API/database compatibility with the existing `/data/faucet.db`.
 
-Built with **Hono** (REST JSON API) + **React/Vite** SPA + **Drizzle ORM** on
-SQLite + **Tailwind CSS**. Node 22+, one npm package, no external services
-beyond the gateway.
+## Key Features
 
-## Stack
+- **Zero external anti-bot scripts or cron**: In-process daily/25-day refresh loops for:
+  - `rezmoss/cloud-provider-ip-addresses` (33 providers via `<provider>/<provider>_ips_merged_v4.txt` and `_v6.txt`), collapsed into sorted disjoint ranges for $O(\log n)$ binary-search lookup.
+  - `X4BNet/lists_vpn` (`output/{vpn,datacenter}/{ipv4,ipv6}.txt` CIDRs + `input/{vpn,datacenter}/ASN.txt`).
+  - `ip-api.com/batch` with 24h SQLite per-IP and per-ASN caching.
+  - Team Cymru DNS (`TXT AS<n>.asn.cymru.com` + origin ASN fallback — no `bgp.he.net` scraping), banning shell ASNs allocated `>= 2019` unless protected.
+  - IP2Proxy `PX11 LITE` (`PX11_TOKEN` env var, 25-day refresh): `VPN`/`DCH` bans the ASN (unless protected), while `PUB`/`TOR`/`WEB`/`RES` bans only the single `/32` or IPv6 `/64` node.
+  - *Note on `geolocation.com`*: The legacy `api.geolocation.com/ipgeo` tier was intentionally removed rather than shipping an unverified/dead endpoint.
+- **Refresh safety gates & startup readiness**:
+  - Rezmoss and X4BNet only swap in a new CIDR set if `>= 60%` of source files succeeded **and** `>= 5000` collapsed CIDRs were parsed; otherwise the last-good list is preserved and stale state is surfaced. X4BNet never swaps an empty CIDR set just because ASN lists succeeded.
+  - Liveness (`/healthz`, always `200` if SQLite is reachable) is separated from payout readiness (`/readyz`). While `ANTIBOT_TIER_CIDR=enforce` and either CIDR list is empty or stale beyond 48h, `/api/drip` and `/readyz` return `503` while the site and `/healthz` stay up.
+- **Exact production verdict order**:
+  1. Hard exemptions (`38.51.244.0/24`, `2a0d:5940:112:119::/64`, `89.117.134.123/32`, private IPs).
+  2. Never-ban tier-1/corporate ASNs (`174, 3356, 1299, 2914, 3257, 6461, 6453, 3491, 6939, 701, 7018, 3320, 5511, 1239, 714, 15169, 8075`) and exact production consumer-ISP regex allowlist.
+  3. Collapsed CIDR lists, PX11, X4BNet ASNs, exact hosting regex, `ip-api` hosting/proxy flags, and Cymru `>= 2019` shell ASNs (downgrading single proxy nodes on protected/old consumer ASNs to `/32` or `/64` node-only bans).
+  4. Volume auto-ban (`>100` `/api/*` hits in 6h per `/32` or `/64`), identity-graph velocity (`/24` and ASN distinct-address limits), single-use claim ticket + Turnstile `action`/`cData` binding, earned trust for returning signed-in wallets, and probation delay + re-verdict.
+- **Atomic DB-transactional reservations**: Eliminates check-then-pay race conditions on daily cap (default `30 BNT`), hourly burst cap (`5 BNT`), per-address cooldown (`1h`), per-IP/`/64` cooldown (`1h`), and optional `REQUIRE_SIGNED_CLAIM` wallet-identity cooldown (mitigating Blocknet stealth-address rotation).
+- **Loopback-only proxy trust**: `X-Forwarded-For` is honored **only** when the TCP socket peer is loopback (`127.0.0.1` / `::1`); non-loopback peers always use the socket peer address.
 
-| Layer     | Choice |
-|-----------|--------|
-| Server    | Hono v4 on `@hono/node-server`, TypeScript strict, ESM |
-| Client    | React 18 SPA (`client/`), built by Vite to `dist/client`, served same-origin by the API (history fallback) |
-| DB        | Drizzle ORM + better-sqlite3, schema in `src/server/db/schema.ts`, SQL migrations in `drizzle/` applied at boot |
-| Styling   | Tailwind CSS 3.4 via Vite + PostCSS (no separate CLI build) |
+## Building & Testing
 
-Runtime: **Node 22+** and npm. Dev uses `tsx`; prod runs the compiled
-`dist/server` (`npm run build && npm start`).
+```bash
+# Run Go vet + race-enabled unit & integration tests (fully mocked)
+go vet ./...
+go test -race -count=1 ./...
 
-## Setup
-
-```sh
-cp .env.example .env   # fill in the keys
-npm install
-npm run db:generate    # only when the schema changed (migrations ship in ./drizzle)
-npm run build          # tsc (server) + vite (client)
-npm start              # serves API + SPA on http://0.0.0.0:$PORT
+# Build static Go binary + React client
+npm --prefix client install
+npm --prefix client run build
+CGO_ENABLED=0 go build -o faucet ./cmd/faucet
 ```
 
-Development with hot reload:
+## Production Cutover & Deployment
 
-```sh
-npm run dev            # API via tsx watch (uses .env PORT) + Vite on :5173
-                       # (Vite proxies /api to the API port)
+Follow these steps when upgrading an existing `blocknetfaucet` Docker deployment (Cloudflare Tunnel → Caddy → `127.0.0.1:8097` + SQLite volume at `/data/faucet.db`):
+
+### 1. Fix Volume Ownership Before First Start (`uid 10001`)
+
+The legacy container ran as `root`, so existing `/data/faucet.db*` files inside the `faucet-data` volume are owned by `0:0`. The Go image runs unprivileged as user `faucet` (`uid 10001`, `gid 10001`). Fix ownership before starting the new container:
+
+```bash
+docker compose stop faucet
+docker run --rm -v faucet-data:/data alpine:3.20 chown -R 10001:10001 /data
 ```
 
-### Docker (optional)
+*(If using a bind mount instead of a named volume, run `sudo chown -R 10001:10001 /path/to/faucet-data`.)*
 
-```sh
-cp .env.example .env   # fill in the keys
-docker compose up -d --build
-```
+### 2. Expected One-Time Forced Re-Login
 
-The image builds the server + client, keeps only production dependencies,
-and runs the compiled app. SQLite lives on the `faucet-data` volume
-(`DB_PATH=/data/faucet.db`), so claims, settings, banners, and referral
-ledger survive rebuilds. Migrations + seeding run automatically at boot; a
-`HEALTHCHECK` pings `/api/config`. Plain Docker without compose:
+Session tokens (`admin_sessions` and `user_sessions`) are now stored as SHA-256 hashes at rest. Any pre-existing plaintext session rows from the legacy app will no longer match browser cookies — operators and signed-in wallets will simply sign in once after cutover. No claims, bans, banners, referrals, or settings are lost.
 
-```sh
-docker build -t bnt-faucet .
-docker volume create faucet-data
-docker run -d --name faucet -p 8097:8097 --env-file .env \
-  -e DB_PATH=/data/faucet.db -v faucet-data:/data bnt-faucet
-```
+### 3. Shadow-First Rollout
 
-IP note: behind a reverse proxy, set `IP_HEADER` (e.g. `X-Forwarded-For`) so
-bans/geo/cooldowns see real client IPs; exposed directly, they use the socket
-peer address.
+1. Copy `.env.example` to `.env` and populate `PAYOUT_API_KEY`, `AUTH_API_KEY`, `ADMIN_PASSWORD`, `TURNSTILE_SITEKEY`, `TURNSTILE_SECRET`, and optionally `PX11_TOKEN` and `ALERT_WEBHOOK_URL`.
+2. For a cautious cutover, start with new tiers in shadow mode:
+   ```env
+   ANTIBOT_TIER_CIDR=shadow
+   ANTIBOT_TIER_ASN=shadow
+   ANTIBOT_TIER_PX11=shadow
+   ANTIBOT_TIER_VOLUME=shadow
+   ANTIBOT_TIER_VELOCITY=shadow
+   ANTIBOT_TIER_PROBATION=shadow
+   ANTIBOT_TIER_TICKET=shadow
+   TURNSTILE_BIND_CDATA=false
+   ```
+3. Start the stack and verify both feeds load and pass safety gates:
+   ```bash
+   docker compose up -d --build
+   docker compose logs -f faucet | grep antibot
+   curl -s http://127.0.0.1:8097/healthz | jq .
+   curl -s http://127.0.0.1:8097/readyz | jq .
+   ```
+   Confirm `antibot: rezmoss loaded ... collapsed CIDRs` and `antibot: x4bnet loaded ... collapsed CIDRs, ... ASNs` appear in logs and `/readyz` returns `200`.
+4. Watch `/api/admin/antibot` (or the `antibot_events` table) for 24–48h to inspect `would_block` decisions and confirm zero false positives on legitimate residential ISPs.
+5. Flip tiers to `enforce` (and optionally `ANTIBOT_TIER_TICKET=enforce` + `TURNSTILE_BIND_CDATA=true`, which are already wired into the React client) and restart the container.
 
-The boot sequence validates `.env` (exits with a clear message on missing
-keys), applies `drizzle/` migrations, and idempotently seeds default settings.
-Banners are **not** seeded — they are purely admin-managed (add via an
-`http(s)://` URL such as imgur, or any `/static/…` path). Deleting a banner in
-the panel sticks across restarts.
+### 4. Retire Legacy Caddy Blocklist & Cron Scripts
 
-## Environment
+Once the Go faucet is running in `enforce` mode and `/readyz` is healthy:
 
-| Key                | Default     | Meaning |
-|--------------------|-------------|---------|
-| `PORT`             | `8097`      | Listen port |
-| `DB_PATH`          | `faucet.db` | SQLite file (relative to repo root) |
-| `GATEWAY_URL`      | —           | oalgopay base URL, **required** |
-| `PAYOUT_API_KEY`   | —           | Payouts API key, **required non-empty** |
-| `AUTH_API_KEY`     | `""`        | Auth API key — blank **hides** wallet sign-in |
-| `ADMIN_PASSWORD`   | —           | Admin panel password, **required** |
-| `IP_HEADER`        | `""`        | Reverse-proxy IP header (e.g. `X-Forwarded-For`). **Blank when directly exposed** — otherwise clients can spoof their IP |
-| `TURNSTILE_SITEKEY`| `""`        | Cloudflare Turnstile sitekey |
-| `TURNSTILE_SECRET` | `""`        | Blank **disables** captcha verification; set = fail-closed |
-| `AMOUNT_BNT`       | `0.5`       | First-boot seed for the amount setting |
+1. **Disable legacy cron jobs**: remove or comment out the old crontab entries that fetched rezmoss/X4BNet/PX11, scraped `bgp.he.net`, tailed logs, or regenerated Caddy blocklists (`crontab -e` and `/etc/cron.d/*`).
+2. **Clean up Caddyfile**: remove the `import /path/to/blocklist.caddy` (or `@blocked remote_ip ...` / `abort`) directives from your Caddy site block, keeping only the reverse proxy to `127.0.0.1:8097` (where Caddy sets `X-Forwarded-For` to the real client IP).
+3. **Reload Caddy & verify**:
+   ```bash
+   caddy validate --config /etc/caddy/Caddyfile
+   systemctl reload caddy
+   curl -sI https://your-faucet-domain/healthz
+   ```
+4. **Archive old scripts**: move the retired Python/bash anti-bot scripts and generated Caddy blocklist files to a backup directory before deleting them.
 
-## REST API
+### Tradeoff: `REQUIRE_SIGNED_CLAIM` (Blocknet Stealth Addresses)
 
-All JSON, cookies `HttpOnly; SameSite=Lax`, errors as `{"error": string}`.
-
-### Public
-- `GET /api/config` — settings + active banners grouped by slot (`top`/`grid`/`sidebar`/`bottom`)
-- `GET /api/recent` — last 10 successful claims, newest first
-- `GET /api/banner-img/:id` — banner image (local `/static/…` confined to `static/`, else server-side proxy with media sniffing)
-- `GET /api/ref/:code` — referral landing: stashes a 30-d `faucet_ref` cookie for 10-hex codes
-- `POST /api/drip` `{ address, turnstileToken? }` — the claim pipeline: IP ban → name resolution → shape → address ban → geo (fail-open, private IPs exempt) → settings sanity → per-address cooldown → per-IP cooldown → 24 h global cap → Turnstile (fail-closed when secret set) → payout. Every gateway-reached payout leaves a `claims` audit row; pre-payout rejections leave none.
-  `address` may also be a **blocknet.id** name — `$saturn` or a bare `saturn` (any input too short to be an address and matching `[a-z0-9-]`). Names resolve via `blocknet.id/api/v1/resolve` with the envelope's Ed25519 signature verified against the service's well-known signing pubkey (60 s in-memory cache); bans, cooldowns, the payout, and the idempotency key all use the resolved BNT address.
-
-### Wallet sign-in (hidden while `AUTH_API_KEY` blank)
-- `POST /api/auth/challenge` / `POST /api/auth/verify` `{ nonce, address, signature }` — proxied to the gateway auth API, with local per-IP lockout (5 definite fails / 15 min, shared with admin login)
-- `POST /api/auth/signout`, `GET /api/me`, `GET /api/me/dashboard` (history, stats, lazily-minted referral code)
-
-### Admin (`faucet_admin` cookie, 24 h)
-- `POST /api/admin/login` / `POST /api/admin/logout` — lockout + constant-time compare
-- `GET /api/admin/overview` — stats, settings, last 50 claims (with IP), bans, banners
-- `PATCH /api/admin/settings` — `amountBnt`, `cooldownHours` (1–720), `dailyCapBnt`, `blockedCountries` (uppercase ISO CSV or `""`), `donationAddress`, `referralMinClaims`, `referralMinSpanHours`, `referralRewardBnt`, `referralAutoApprove` (bool); per-field validation, live on the next request
-- `POST /api/admin/bans` / `DELETE /api/admin/bans/:id`
-- `POST /api/admin/banners` (dims parsed from the image; `/static/…` confined, `http(s)://` fetched), `PATCH /api/admin/banners/:id` `{ slot }`, `POST …/toggle`, `DELETE …/:id`
-- `GET /api/admin/referrals` — per-referrer qualification report (see below)
-- `POST /api/admin/referrals/approve` `{ referee }` — manually qualify one referral; `DELETE /api/admin/referrals/approve/:referee` clears the manual approval
-- `POST /api/admin/referrals/pay` `{ referrer }` — one-click batch reward (see below)
-
-### Referral program (admin)
-
-Referrals are track-only for users. The admin Referrals tab reports per
-referee qualification — `referral_min_claims` (default 2) successful claims
-with at least `referral_min_span_hours` (default 48) elapsed since the
-referee's **first** claim — plus same-IP flags (a referee whose claims share
-an IP with the referrer). Two overrides sit on top of the stats rule:
-`referral_auto_approve` (setting, default off) qualifies every referral the
-moment it is captured, and per-referee admin Approve/Unapprove stamps
-`referrals.approved_at` to qualify (or re-queue) one referral by hand.
-Thresholds, overrides, and the `referral_reward_bnt` rate (default 0.02) are
-settings, editable live; the UI shows the reward relative to the per-claim
-amount so tuning stays sober. The user dashboard shows the same rules plus
-the earnings hook: a referral-earnings banner (total paid out per the
-`referral_payouts` ledger's stored per-referee share; legacy rows without
-one count at the current reward) and per-referee `paid · when` badges
-linking to the payout transaction.
-
-"Pay N · X BNT" sends **one** gateway payout (memo `referral reward`) for a
-referrer's qualified & unpaid referees and records them in the
-`referral_payouts` ledger (unique per referee — every referral is payable
-exactly once, ever — storing each referee's share at pay time). The payout
-idempotency key hashes the referee set, so a
-retry after a lost gateway response replays safely instead of double-sending,
-while a changed set pays fresh. Nothing is automatic; every payout follows an
-admin click.
-
-## Banner slots
-
-`banner_slot(w, h)`: unknown dims → grid; aspect ≥ 3 → `bottom` when ≥ 900 px
-wide else `top`; aspect < 0.75 → `sidebar`; else `grid`. An admin-set `slot`
-always wins over the shape-derived one.
-
-## Ops notes
-
-- BNT amounts are strings in JSON and atomic integers (1 BNT = 10⁸) in the DB; timestamps are epoch seconds.
-- Geo lookup uses ip-api.com with a 24 h cache; any failure resolves `XX` (never blocked). Private IPs resolve `PR`.
-- The daily cap counts successful claims in the trailing 24 h against `daily_cap_bnt`.
-- Payout idempotency key: `faucet:<sha256(addr)[:32]>:<UTC YYYYMMDD>` — one payout attempt per address per day at the gateway.
-- `faucet.db*` and `.env` are git-ignored. Nothing here commits secrets.
+Because Blocknet supports generating fresh stealth receiving addresses per claim, an attacker can dodge per-address cooldowns if they also rotate IPs. Enabling `REQUIRE_SIGNED_CLAIM=true` (or toggling `require_signed_claim` in settings) requires wallet sign-in via `AUTH_API_KEY` and binds cooldowns to the authenticated wallet identity. Tradeoff: adds sign-in friction for casual first-time claimants, so it defaults to `false`.

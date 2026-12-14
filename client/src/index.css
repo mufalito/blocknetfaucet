@@ -3,60 +3,299 @@
 @tailwind utilities;
 
 @layer base {
-  html { color-scheme: light; }
-  ::selection { @apply bg-frost-200 text-frost-900; }
+  html {
+    color-scheme: light;
+    font-family: "Lucida Grande", "Segoe UI", Tahoma, Verdana, Arial, sans-serif;
+    font-size: 14px;
+    color: #222831;
+  }
+  ::selection {
+    background: #cfe0f5;
+    color: #13253a;
+  }
+  code, pre, .font-mono {
+    font-family: Consolas, "DejaVu Sans Mono", "Liberation Mono", Menlo, monospace;
+  }
 }
 
 @layer components {
-  /* Pastel-blue design system: airy light surfaces, soft gradients, glass
-   * cards, blue→lilac accents, mint success states, mono-forward labels. */
+  .f-shell { @apply mx-auto w-full max-w-3xl px-4; }
+  .f-shell-wide { @apply mx-auto w-full max-w-[980px] px-4; }
 
-  .f-shell { @apply mx-auto w-full max-w-3xl px-5; }
-  .f-shell-wide { @apply mx-auto w-full max-w-6xl px-5; }
-
-  /* Backdrop — layered frost/lilac/seaglass glows over a pale blue sky;
-   * fixed so the sky never scrolls away. */
+  /* Subtle textured steel-slate backdrop */
   .f-bg {
-    background:
-      radial-gradient(52rem 30rem at 85% -10%, rgba(139, 189, 246, 0.38), transparent 60%),
-      radial-gradient(44rem 26rem at -10% 22%, rgba(167, 159, 233, 0.22), transparent 60%),
-      radial-gradient(50rem 32rem at 50% 115%, rgba(95, 203, 170, 0.16), transparent 62%),
-      linear-gradient(180deg, #F7FAFF 0%, #EFF4FC 55%, #F5F8FE 100%);
-    background-attachment: fixed;
+    background-color: #e4e8ee;
+    background-image:
+      linear-gradient(180deg, #d7dde6 0px, #e6eaf0 140px, #eceff4 100%);
+    min-height: 100vh;
   }
 
-  /* Logo mark — frost square with a soft blue glow */
-  .f-dot { @apply inline-block h-2.5 w-2.5 rounded-[4px] bg-gradient-to-br from-frost-300 via-frost-500 to-lilac-500 shadow-[0_0_10px_rgba(100,159,238,0.8)]; }
+  /* Glossy steel-navy top navigation bar */
+  .f-topbar {
+    background: linear-gradient(180deg, #3c5f8a 0%, #2a486e 49%, #223c5e 50%, #28466b 100%);
+    border-bottom: 1px solid #16283f;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 1px 3px rgba(0, 0, 0, 0.18);
+  }
 
-  /* Blue→lilac gradient text, for headline accents */
-  .f-grad { @apply bg-clip-text text-transparent; background-image: linear-gradient(92deg, #4580DD 0%, #6C81DE 55%, #8C81DE 100%); }
+  .f-nav-link {
+    display: inline-block;
+    padding: 4px 10px;
+    font-size: 12px;
+    font-weight: 700;
+    color: #dce8f6;
+    text-shadow: 0 -1px 0 rgba(0, 0, 0, 0.45);
+    border: 1px solid transparent;
+    border-radius: 3px;
+    text-decoration: none;
+  }
+  .f-nav-link:hover {
+    color: #ffffff;
+    background: rgba(255, 255, 255, 0.12);
+    border-color: rgba(255, 255, 255, 0.22);
+  }
 
-  .f-klabel { @apply font-mono text-[11px] font-semibold uppercase tracking-[0.18em] text-frost-600; }
+  /* Metallic coin emblem */
+  .f-dot {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 22px;
+    height: 22px;
+    border-radius: 3px;
+    font-family: Georgia, "Times New Roman", serif;
+    font-weight: 700;
+    font-size: 13px;
+    color: #352200;
+    text-shadow: 0 1px 0 rgba(255, 255, 255, 0.55);
+    background: linear-gradient(180deg, #f9d578 0%, #e5a92b 52%, #cf8d12 100%);
+    border: 1px solid #8f5c00;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.6), 0 1px 2px rgba(0, 0, 0, 0.35);
+  }
 
-  .f-input { @apply w-full rounded-xl border border-frost-200 bg-white/80 px-4 py-3.5 font-mono text-base text-ink-800 outline-none transition-all placeholder:text-ink-400 focus:border-frost-400 focus:bg-white focus:shadow-[0_0_0_4px_rgba(139,189,246,0.25)]; }
+  .f-grad {
+    color: #1f4878;
+    font-style: normal;
+  }
 
-  /* Primary CTA: blue→lilac gradient with a soft drop glow */
-  .f-btn { @apply inline-flex items-center justify-center gap-2 rounded-xl px-6 py-3.5 font-mono text-sm font-bold uppercase tracking-wide text-white shadow-[0_10px_24px_-10px_rgba(52,102,184,0.65)] transition-[filter,box-shadow,transform] hover:brightness-105 hover:shadow-[0_14px_30px_-10px_rgba(52,102,184,0.8)] active:scale-[0.99]; background-image: linear-gradient(135deg, #649FEE 0%, #4580DD 55%, #7566CC 100%); }
-  .f-btn-sec { @apply inline-flex items-center justify-center rounded-lg border border-frost-200 bg-white/70 px-4 py-2 font-mono text-xs font-medium uppercase tracking-wide text-ink-600 transition-colors hover:border-frost-400 hover:text-frost-700; }
-  .f-btn-danger { @apply inline-flex items-center justify-center rounded-lg border border-rose-200 bg-rose-50/70 px-3 py-1.5 font-mono text-[11px] font-medium uppercase tracking-wide text-rose-500 transition-colors hover:border-rose-300 hover:text-rose-600; }
+  .f-klabel {
+    font-size: 11px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: #4b5c73;
+  }
 
-  .f-ok { @apply mb-6 rounded-xl border border-seaglass-200 bg-seaglass-50 px-4 py-3 font-mono text-sm break-all text-seaglass-800; }
-  .f-err { @apply mb-6 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 font-mono text-sm break-all text-rose-600; }
-  .f-txid { @apply mt-2 block font-mono text-xs break-all text-seaglass-600; }
+  /* Boxed content module with beveled title bar */
+  .f-card {
+    background: #ffffff;
+    border: 1px solid #b8c1ce;
+    border-radius: 3px;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+  }
 
-  .f-card { @apply rounded-2xl border border-frost-100 bg-white/70 shadow-[0_8px_30px_-18px_rgba(27,46,84,0.28)] backdrop-blur-sm; }
+  .f-panel-head {
+    background: linear-gradient(180deg, #f5f7fa 0%, #e5eaf1 100%);
+    border-bottom: 1px solid #c3cbd6;
+    padding: 8px 14px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
 
-  .f-th { @apply whitespace-nowrap border-b border-frost-100 px-3 py-2.5 text-left font-mono text-[11px] font-semibold uppercase tracking-[0.15em] text-frost-500; }
-  .f-td { @apply border-b border-frost-100/70 px-3 py-2.5 text-sm text-ink-600; }
-  .f-copy { @apply inline-flex shrink-0 items-center rounded-md border border-frost-200 bg-white/70 px-2 py-0.5 font-mono text-[10px] uppercase tracking-wider text-ink-500 transition-colors hover:border-frost-400 hover:text-frost-700; }
-  .f-badge { @apply inline-flex items-center rounded-md px-2 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wider; }
+  .f-panel-title {
+    font-size: 13px;
+    font-weight: 700;
+    color: #24374d;
+    text-shadow: 0 1px 0 #ffffff;
+  }
 
-  /* Banner zone — image fills the card edge-to-edge at its natural aspect
-   * (proxied via /api/banner-img/{id}); grid rows top-aligned so unequal
-   * aspects don't stretch cards. */
-  .f-banner { @apply block overflow-hidden rounded-xl border border-frost-100 bg-white/60 shadow-[0_6px_20px_-14px_rgba(27,46,84,0.35)] transition-all hover:border-frost-300 hover:shadow-[0_10px_26px_-14px_rgba(27,46,84,0.45)]; }
+  /* Recessed text input */
+  .f-input {
+    width: 100%;
+    border-radius: 3px;
+    border: 1px solid #9fa9b7;
+    background: #ffffff;
+    padding: 8px 10px;
+    font-family: Consolas, "DejaVu Sans Mono", Menlo, monospace;
+    font-size: 13px;
+    color: #1c222b;
+    box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.12);
+    outline: none;
+  }
+  .f-input::placeholder {
+    color: #7d8796;
+  }
+  .f-input:focus {
+    border-color: #2f6aa8;
+    box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.08), 0 0 0 2px rgba(47, 106, 168, 0.22);
+  }
+
+  /* Tactile amber-gold primary submit button */
+  .f-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: 8px 18px;
+    border-radius: 3px;
+    border: 1px solid #a86c08;
+    background: linear-gradient(180deg, #f9cf66 0%, #eca928 49%, #df9412 50%, #e9a31e 100%);
+    color: #2c1b00;
+    font-size: 13px;
+    font-weight: 700;
+    text-shadow: 0 1px 0 rgba(255, 255, 255, 0.45);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.5), 0 1px 1px rgba(0, 0, 0, 0.08);
+    cursor: pointer;
+  }
+  .f-btn:hover {
+    background: linear-gradient(180deg, #fbd77a 0%, #f1b338 49%, #e59d1c 50%, #efac2a 100%);
+  }
+  .f-btn:active {
+    background: linear-gradient(180deg, #df9412 0%, #eca928 100%);
+    box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.25);
+  }
+
+  /* Brushed silver secondary button */
+  .f-btn-sec {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    padding: 5px 12px;
+    border-radius: 3px;
+    border: 1px solid #a5aebc;
+    background: linear-gradient(180deg, #ffffff 0%, #eef1f5 50%, #e1e6ed 51%, #ebeef3 100%);
+    color: #243040;
+    font-size: 12px;
+    font-weight: 700;
+    text-shadow: 0 1px 0 #ffffff;
+    box-shadow: 0 1px 1px rgba(0, 0, 0, 0.05);
+    cursor: pointer;
+  }
+  .f-btn-sec:hover {
+    border-color: #7d899a;
+    background: linear-gradient(180deg, #ffffff 0%, #f4f6f9 50%, #e8ecf2 51%, #f2f4f8 100%);
+  }
+
+  .f-btn-danger {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 4px 10px;
+    border-radius: 3px;
+    border: 1px solid #c47a7a;
+    background: linear-gradient(180deg, #fdf3f3 0%, #f5d8d8 100%);
+    color: #8c1f1f;
+    font-size: 11px;
+    font-weight: 700;
+    cursor: pointer;
+  }
+  .f-btn-danger:hover {
+    background: linear-gradient(180deg, #fbe6e6 0%, #efc5c5 100%);
+  }
+
+  /* Alert boxes */
+  .f-ok {
+    margin-bottom: 14px;
+    border-radius: 3px;
+    border: 1px solid #8fbc87;
+    background: #ebf7e8;
+    padding: 10px 12px;
+    font-size: 13px;
+    color: #1f5319;
+    word-break: break-all;
+  }
+  .f-err {
+    margin-bottom: 14px;
+    border-radius: 3px;
+    border: 1px solid #d48c8c;
+    background: #fbecec;
+    padding: 10px 12px;
+    font-size: 13px;
+    color: #8a1f1f;
+    word-break: break-all;
+  }
+  .f-txid {
+    margin-top: 6px;
+    display: block;
+    font-family: Consolas, "DejaVu Sans Mono", Menlo, monospace;
+    font-size: 11px;
+    color: #1d5a96;
+    word-break: break-all;
+  }
+
+  /* Classic data tables */
+  .f-th {
+    white-space: nowrap;
+    background: #eef2f7;
+    border-bottom: 1px solid #c3cbd6;
+    padding: 7px 10px;
+    text-align: left;
+    font-size: 11px;
+    font-weight: 700;
+    color: #36475c;
+    text-shadow: 0 1px 0 #ffffff;
+  }
+  .f-td {
+    border-bottom: 1px solid #e1e6ee;
+    padding: 7px 10px;
+    font-size: 12px;
+    color: #2b3440;
+  }
+  .f-row-zebra:nth-child(even) {
+    background: #f7f9fc;
+  }
+
+  .f-copy {
+    display: inline-flex;
+    flex-shrink: 0;
+    align-items: center;
+    padding: 1px 6px;
+    border-radius: 2px;
+    border: 1px solid #b5beca;
+    background: linear-gradient(180deg, #ffffff 0%, #e7ebf0 100%);
+    font-size: 10px;
+    font-weight: 700;
+    color: #39485a;
+    cursor: pointer;
+  }
+  .f-copy:hover {
+    border-color: #7d899a;
+    color: #162436;
+  }
+
+  .f-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 6px;
+    border-radius: 2px;
+    border: 1px solid #9bc494;
+    background: #e8f5e5;
+    font-family: Consolas, "DejaVu Sans Mono", Menlo, monospace;
+    font-size: 11px;
+    font-weight: 700;
+    color: #1e5719;
+  }
+
+  .f-banner {
+    display: block;
+    overflow: hidden;
+    border-radius: 2px;
+    border: 1px solid #b8c1ce;
+    background: #ffffff;
+  }
   .f-banner img { @apply block w-full; }
 
-  /* Small pastel stat chip (amount per claim, cooldown, …) */
-  .f-chip { @apply inline-flex items-center gap-1.5 rounded-full border border-frost-200 bg-white/70 px-3 py-1 font-mono text-xs text-ink-600; }
+  .f-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    border: 1px solid #c3cbd6;
+    border-radius: 2px;
+    background: #f4f6f9;
+    padding: 3px 9px;
+    font-size: 12px;
+    color: #2d3b4d;
+  }
 }

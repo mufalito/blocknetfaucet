@@ -52,6 +52,13 @@ export interface FaucetConfig {
   banners: { top: Banner[]; grid: Banner[]; sidebar: Banner[]; bottom: Banner[] };
 }
 
+export interface ClaimTicket {
+  ticket: string;
+  minAgeSec: number;
+  action: string;
+  cdata: string;
+}
+
 export interface RecentClaim {
   when: string;
   address: string;
@@ -167,8 +174,9 @@ export interface SettingsPatch {
 export const api = {
   config: () => req<FaucetConfig>("/api/config"),
   recent: () => req<{ claims: RecentClaim[] }>("/api/recent"),
-  drip: (address: string, turnstileToken?: string) =>
-    req<DripOk>("/api/drip", { method: "POST", body: JSON.stringify({ address, turnstileToken }) }),
+  claimTicket: () => req<ClaimTicket>("/api/claim-ticket", { method: "POST" }),
+  drip: (address: string, turnstileToken?: string, claimTicket?: string) =>
+    req<DripOk>("/api/drip", { method: "POST", body: JSON.stringify({ address, turnstileToken, claimTicket }) }),
   ref: (code: string) => fetch(`/api/ref/${code}`, { credentials: "same-origin" }),
 
   challenge: () => req<{ message: string; nonce: string }>("/api/auth/challenge", { method: "POST" }),

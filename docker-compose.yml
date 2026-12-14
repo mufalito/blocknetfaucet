@@ -3,11 +3,12 @@ services:
     build: .
     restart: unless-stopped
     ports:
-      - "8097:8097"
+      # Bind loopback only so Caddy on the host connects via 127.0.0.1:8097
+      # (and external callers cannot bypass Caddy or spoof X-Forwarded-For).
+      - "127.0.0.1:8097:8097"
     env_file:
       - .env
     environment:
-      # keep the SQLite file on the named volume across rebuilds
       DB_PATH: /data/faucet.db
     volumes:
       - faucet-data:/data
