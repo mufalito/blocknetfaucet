@@ -1,98 +1,132 @@
-# Blocknet (BNT) Faucet — Go Edition
+# Blocknet Faucet
 
-Pure-Go (`CGO_ENABLED=0`) rewrite of `mufalito/blocknetfaucet` with an in-process production anti-bot layer, atomic SQLite daily/hourly cap reservations, and full API/database compatibility with the existing `/data/faucet.db`.
+A Blocknet (BNT) faucet written in Go. Visitors claim small amounts of BNT,
+can sign in with their wallet to track history and referrals, and the operator
+manages settings, bans, banners, and referral rewards from an admin panel.
+Payouts and wallet sign-in go through an [oalgopay](https://pay.oalgo.space)
+gateway; the faucet itself holds no keys.
 
-## Key Features
+The server is a single static binary (pure Go + SQLite) serving a React client.
+Anti-bot protection is built in — no external scripts or cron jobs.
 
-- **Zero external anti-bot scripts or cron**: In-process daily/25-day refresh loops for:
-  - `rezmoss/cloud-provider-ip-addresses` (33 providers via `<provider>/<provider>_ips_merged_v4.txt` and `_v6.txt`), collapsed into sorted disjoint ranges for $O(\log n)$ binary-search lookup.
-  - `X4BNet/lists_vpn` (`output/{vpn,datacenter}/{ipv4,ipv6}.txt` CIDRs + `input/{vpn,datacenter}/ASN.txt`).
-  - `ip-api.com/batch` with 24h SQLite per-IP and per-ASN caching.
-  - Team Cymru DNS (`TXT AS<n>.asn.cymru.com` + origin ASN fallback — no `bgp.he.net` scraping), banning shell ASNs allocated `>= 2019` unless protected.
-  - IP2Proxy `PX11 LITE` (`PX11_TOKEN` env var, 25-day refresh): `VPN`/`DCH` bans the ASN (unless protected), while `PUB`/`TOR`/`WEB`/`RES` bans only the single `/32` or IPv6 `/64` node.
-  - *Note on `geolocation.com`*: The legacy `api.geolocation.com/ipgeo` tier was intentionally removed rather than shipping an unverified/dead endpoint.
-- **Refresh safety gates & startup readiness**:
-  - Rezmoss and X4BNet only swap in a new CIDR set if `>= 60%` of source files succeeded **and** `>= 5000` collapsed CIDRs were parsed; otherwise the last-good list is preserved and stale state is surfaced. X4BNet never swaps an empty CIDR set just because ASN lists succeeded.
-  - Liveness (`/healthz`, always `200` if SQLite is reachable) is separated from payout readiness (`/readyz`). While `ANTIBOT_TIER_CIDR=enforce` and either CIDR list is empty or stale beyond 48h, `/api/drip` and `/readyz` return `503` while the site and `/healthz` stay up.
-- **Exact production verdict order**:
-  1. Hard exemptions (`38.51.244.0/24`, `2a0d:5940:112:119::/64`, `89.117.134.123/32`, private IPs).
-  2. Never-ban tier-1/corporate ASNs (`174, 3356, 1299, 2914, 3257, 6461, 6453, 3491, 6939, 701, 7018, 3320, 5511, 1239, 714, 15169, 8075`) and exact production consumer-ISP regex allowlist.
-  3. Collapsed CIDR lists, PX11, X4BNet ASNs, exact hosting regex, `ip-api` hosting/proxy flags, and Cymru `>= 2019` shell ASNs (downgrading single proxy nodes on protected/old consumer ASNs to `/32` or `/64` node-only bans).
-  4. Volume auto-ban (`>100` `/api/*` hits in 6h per `/32` or `/64`), identity-graph velocity (`/24` and ASN distinct-address limits), single-use claim ticket + Turnstile `action`/`cData` binding, earned trust for returning signed-in wallets, and probation delay + re-verdict.
-- **Atomic DB-transactional reservations**: Eliminates check-then-pay race conditions on daily cap (default `30 BNT`), hourly burst cap (`5 BNT`), per-address cooldown (`1h`), per-IP/`/64` cooldown (`1h`), and optional `REQUIRE_SIGNED_CLAIM` wallet-identity cooldown (mitigating Blocknet stealth-address rotation).
-- **Loopback-only proxy trust**: `X-Forwarded-For` is honored **only** when the TCP socket peer is loopback (`127.0.0.1` / `::1`); non-loopback peers always use the socket peer address.
+## Features
 
-## Building & Testing
+- **Claims** — Turnstile-protected drip with per-address and per-IP cooldowns,
+  atomic daily/hourly budget caps, and idempotent gateway payouts.
+- **Anti-bot** — datacenter/VPN CIDR blocklists and IP/ASN reputation checks run
+  in-process (details below), with per-tier `off`/`shadow`/`enforce` modes.
+- **Circuit breaker** — payout velocity anomalies pause claims automatically
+  and can notify the operator via webhook.
+- **Wallet sign-in & referrals** — signed-in users get claim history, stats, and
+  a referral code; referral rewards are paid by the admin, once per referee.
+- **Admin panel** — live settings, banners, bans (IP, address, ASN), referral
+  approvals and payouts, and anti-bot status.
 
-```bash
-# Run Go vet + race-enabled unit & integration tests (fully mocked)
-go vet ./...
-go test -race -count=1 ./...
-
-# Build static Go binary + React client
-npm --prefix client install
-npm --prefix client run build
-CGO_ENABLED=0 go build -o faucet ./cmd/faucet
-```
-
-## Production Cutover & Deployment
-
-Follow these steps when upgrading an existing `blocknetfaucet` Docker deployment (Cloudflare Tunnel → Caddy → `127.0.0.1:8097` + SQLite volume at `/data/faucet.db`):
-
-### 1. Fix Volume Ownership Before First Start (`uid 10001`)
-
-The legacy container ran as `root`, so existing `/data/faucet.db*` files inside the `faucet-data` volume are owned by `0:0`. The Go image runs unprivileged as user `faucet` (`uid 10001`, `gid 10001`). Fix ownership before starting the new container:
+## Quick start
 
 ```bash
-docker compose stop faucet
-docker run --rm -v faucet-data:/data alpine:3.20 chown -R 10001:10001 /data
+cp .env.example .env   # set at least GATEWAY_URL, PAYOUT_API_KEY, ADMIN_PASSWORD
+docker compose up -d --build
 ```
 
-*(If using a bind mount instead of a named volume, run `sudo chown -R 10001:10001 /path/to/faucet-data`.)*
+Then open `http://127.0.0.1:8097`.
 
-### 2. Expected One-Time Forced Re-Login
+Local development:
 
-Session tokens (`admin_sessions` and `user_sessions`) are now stored as SHA-256 hashes at rest. Any pre-existing plaintext session rows from the legacy app will no longer match browser cookies — operators and signed-in wallets will simply sign in once after cutover. No claims, bans, banners, referrals, or settings are lost.
+```bash
+make test          # go vet + race-enabled tests (fully mocked, no network)
+make build-client  # build the React/Vite client into dist/client
+make build         # build the Go binary to bin/faucet
+./bin/faucet
+```
 
-### 3. Shadow-First Rollout
+## Configuration
 
-1. Copy `.env.example` to `.env` and populate `PAYOUT_API_KEY`, `AUTH_API_KEY`, `ADMIN_PASSWORD`, `TURNSTILE_SITEKEY`, `TURNSTILE_SECRET`, and optionally `PX11_TOKEN` and `ALERT_WEBHOOK_URL`.
-2. For a cautious cutover, start with new tiers in shadow mode:
-   ```env
-   ANTIBOT_TIER_CIDR=shadow
-   ANTIBOT_TIER_ASN=shadow
-   ANTIBOT_TIER_PX11=shadow
-   ANTIBOT_TIER_VOLUME=shadow
-   ANTIBOT_TIER_VELOCITY=shadow
-   ANTIBOT_TIER_PROBATION=shadow
-   ANTIBOT_TIER_TICKET=shadow
-   TURNSTILE_BIND_CDATA=false
-   ```
-3. Start the stack and verify both feeds load and pass safety gates:
-   ```bash
-   docker compose up -d --build
-   docker compose logs -f faucet | grep antibot
-   curl -s http://127.0.0.1:8097/healthz | jq .
-   curl -s http://127.0.0.1:8097/readyz | jq .
-   ```
-   Confirm `antibot: rezmoss loaded ... collapsed CIDRs` and `antibot: x4bnet loaded ... collapsed CIDRs, ... ASNs` appear in logs and `/readyz` returns `200`.
-4. Watch `/api/admin/antibot` (or the `antibot_events` table) for 24–48h to inspect `would_block` decisions and confirm zero false positives on legitimate residential ISPs.
-5. Flip tiers to `enforce` (and optionally `ANTIBOT_TIER_TICKET=enforce` + `TURNSTILE_BIND_CDATA=true`, which are already wired into the React client) and restart the container.
+Copy `.env.example` to `.env` — it documents every variable. The important ones:
 
-### 4. Retire Legacy Caddy Blocklist & Cron Scripts
+| Variable | Required | Description |
+|---|---|---|
+| `GATEWAY_URL` | yes | Base URL of the oalgopay gateway (e.g. `https://pay.oalgo.space`) |
+| `PAYOUT_API_KEY` | yes | Gateway payouts API key |
+| `ADMIN_PASSWORD` | yes | Admin panel password |
+| `AUTH_API_KEY` | no | Gateway auth API key; blank hides wallet sign-in |
+| `TURNSTILE_SITEKEY` / `TURNSTILE_SECRET` | no | Cloudflare Turnstile; blank secret disables the check |
+| `IP_HEADER` | no | Set to `X-Forwarded-For` only behind a reverse proxy that overwrites it |
+| `DB_PATH` | no | SQLite file (default `/data/faucet.db` in Docker) |
+| `PX11_TOKEN` | no | IP2Proxy PX11 LITE token; blank disables that intel tier |
+| `ALERT_WEBHOOK_URL` | no | POSTed when the circuit breaker trips |
+| `ANTIBOT_TIER_*` | no | Per-tier mode: `off`, `shadow` (log only), or `enforce` |
 
-Once the Go faucet is running in `enforce` mode and `/readyz` is healthy:
+Claim amounts, cooldowns, caps, and blocked countries are runtime settings in
+the database, editable from the admin panel.
 
-1. **Disable legacy cron jobs**: remove or comment out the old crontab entries that fetched rezmoss/X4BNet/PX11, scraped `bgp.he.net`, tailed logs, or regenerated Caddy blocklists (`crontab -e` and `/etc/cron.d/*`).
-2. **Clean up Caddyfile**: remove the `import /path/to/blocklist.caddy` (or `@blocked remote_ip ...` / `abort`) directives from your Caddy site block, keeping only the reverse proxy to `127.0.0.1:8097` (where Caddy sets `X-Forwarded-For` to the real client IP).
-3. **Reload Caddy & verify**:
-   ```bash
-   caddy validate --config /etc/caddy/Caddyfile
-   systemctl reload caddy
-   curl -sI https://your-faucet-domain/healthz
-   ```
-4. **Archive old scripts**: move the retired Python/bash anti-bot scripts and generated Caddy blocklist files to a backup directory before deleting them.
+## How anti-bot works
 
-### Tradeoff: `REQUIRE_SIGNED_CLAIM` (Blocknet Stealth Addresses)
+Every claim passes through these checks, cheapest first:
 
-Because Blocknet supports generating fresh stealth receiving addresses per claim, an attacker can dodge per-address cooldowns if they also rotate IPs. Enabling `REQUIRE_SIGNED_CLAIM=true` (or toggling `require_signed_claim` in settings) requires wallet sign-in via `AUTH_API_KEY` and binds cooldowns to the authenticated wallet identity. Tradeoff: adds sign-in friction for casual first-time claimants, so it defaults to `false`.
+1. **Exemptions and bans** — operator-exempt networks pass; banned IPs,
+   addresses, and ASNs are rejected.
+2. **Network lists** — the app downloads datacenter/VPN/proxy CIDR ranges
+   (rezmoss cloud providers and X4BNet VPN/datacenter lists) and matches the
+   client IP against them.
+3. **IP reputation** — for new IPs, the app resolves the ASN and checks it
+   against the X4BNet ASN lists, ip-api hosting/proxy flags, ASN age
+   (Team Cymru), and optionally IP2Proxy PX11 ranges. Established consumer
+   ISPs and tier-1 networks are never ASN-banned; a single bad node on a good
+   network bans only that IP.
+4. **Velocity** — repeated API hits from one IP, or too many distinct
+   addresses from one subnet/ASN, trigger step-up friction or a temporary ban.
+5. **Claim ticket + Turnstile** — the page mints a single-use ticket bound to
+   the client IP; the Turnstile token can optionally be bound to the same
+   session. Turnstile verification is fail-closed while configured.
+6. **Cooldowns and caps** — per-address and per-IP cooldowns, plus atomic
+   daily/hourly budget reservations, so concurrent claims can't overshoot the
+   budget. First-seen identities can be queued briefly for re-checking
+   (probation, off/`shadow` by default).
+
+List refreshes run inside the app daily (PX11 every ~25 days). A refreshed
+list only replaces the previous one if at least 60% of sources loaded and at
+least 5,000 ranges were parsed; otherwise the last-good list keeps serving and
+its staleness is shown in `/healthz` and the admin panel. While enforced lists
+are warming up or stale beyond 48h, claims return `503` — the site stays up,
+payouts pause. Each intel tier can be set to `shadow` to log would-block
+decisions without rejecting anyone, which is how new tiers should be rolled out.
+
+Client IP is taken from `X-Forwarded-For` only when the connection comes from
+a loopback reverse proxy (e.g. Caddy + Cloudflare Tunnel on the same host);
+otherwise the socket peer address is used, so forwarded headers can't be spoofed.
+
+## API
+
+JSON throughout; errors are `{"error": string}`; cookies are `HttpOnly; SameSite=Lax`.
+
+- `GET /api/config` — public settings and banners
+- `GET /api/recent` — recent successful claims
+- `POST /api/claim-ticket` — mint a single-use claim ticket
+- `POST /api/drip` — claim `{address, turnstileToken?, claimTicket?}`
+  (`address` may also be a `$blocknet.id` name)
+- `POST /api/auth/challenge`, `POST /api/auth/verify` — wallet sign-in
+- `GET /api/me`, `GET /api/me/dashboard` — signed-in user state
+- `GET /api/ref/:code` — referral landing (sets a 30-day cookie)
+- Admin (`/api/admin/...`, cookie auth): `login`/`logout`, `overview`,
+  `settings`, `bans`, `banners`, `referrals` (+ approve/pay), `antibot`
+  (status, manual refresh, circuit-breaker reset)
+- `GET /healthz` — liveness + anti-bot status
+- `GET /readyz` — payout readiness (503 while enforced intel lists are loading/stale)
+
+## Deployment
+
+Docker Compose binds the app to `127.0.0.1:8097` and stores the SQLite database
+on the `faucet-data` volume — put it behind a reverse proxy (e.g. Caddy +
+Cloudflare Tunnel) and set `IP_HEADER=X-Forwarded-For` for that setup.
+
+Upgrading an existing deployment: stop the container, make sure the volume is
+owned by uid `10001` (`docker run --rm -v <volume>:/data alpine chown -R
+10001:10001 /data`), start the new version with the anti-bot tiers in `shadow`,
+watch `/api/admin/antibot` for a day or two, then switch tiers to `enforce`.
+Existing users will need to sign in once after the upgrade; database contents
+(claims, settings, bans, banners, referrals) are preserved.
+
+## License
+
+[MIT](LICENSE)
